@@ -6,24 +6,36 @@
 #define AFTER_HOURS_ENTITY_QUERY
 #define AFTER_HOURS_SYSTEM
 #define AFTER_HOURS_USE_RAYLIB
+// afterhours 0e9da886 headers trip -Wshadow (animation/track.h: on_step
+// shadows Track::step) and -Wfloat-conversion (raylib drawing_helpers.h:
+// CheckCollisionPointLine threshold) under this TU's -Werror flags. Scope
+// the suppression to the vendored headers; tetr's own code keeps both.
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wshadow"
+#pragma clang diagnostic ignored "-Wfloat-conversion"
+#endif
 #include "afterhours/ah.h"
 #include "afterhours/src/developer.h"
+#include "afterhours/src/plugin.h"
 #include "afterhours/src/plugins/animation/timeline.h"
 #include "afterhours/src/plugins/camera.h"
 #include "afterhours/src/plugins/particles.h"
 #include "afterhours/src/plugins/input_system.h"
 #include "afterhours/src/plugins/window_manager.h"
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
 #include <cassert>
 
 //
 #include "piece_data.h"
 using namespace afterhours;
 
-typedef raylib::Vector2 vec2;
-
-constexpr float distance_sq(const vec2 a, const vec2 b) {
-  return (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y);
-}
+// vec2 and distance_sq are afterhours' own now (afterhours::vec2 /
+// afterhours::distance_sq, re-exported globally by developer.h at
+// 0e9da886); tetr's identical copies collided with them. Brought in by
+// `using namespace afterhours` below.
 
 //
 const int map_h = 33;
@@ -92,8 +104,8 @@ using ::afterhours::input;
 //
 
 auto get_mapping() {
-  std::map<int, input::ValidInputs> mapping;
-  mapping[to_int(InputAction::Left)] = {
+  std::map<InputAction, input::ValidInputs> mapping;
+  mapping[InputAction::Left] = {
       raylib::KEY_LEFT,
       input::GamepadAxisWithDir{
           .axis = raylib::GAMEPAD_AXIS_LEFT_X,
@@ -101,7 +113,7 @@ auto get_mapping() {
       },
   };
 
-  mapping[to_int(InputAction::Right)] = {
+  mapping[InputAction::Right] = {
       raylib::KEY_RIGHT,
       input::GamepadAxisWithDir{
           .axis = raylib::GAMEPAD_AXIS_LEFT_X,
@@ -109,17 +121,17 @@ auto get_mapping() {
       },
   };
 
-  mapping[to_int(InputAction::Rotate)] = {
+  mapping[InputAction::Rotate] = {
       raylib::KEY_UP,                                       //
       raylib::GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_DOWN //
   };
 
-  mapping[to_int(InputAction::Down)] = {
+  mapping[InputAction::Down] = {
       raylib::KEY_DOWN,                                     //
       raylib::GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_LEFT //
   };
 
-  mapping[to_int(InputAction::Drop)] = {
+  mapping[InputAction::Drop] = {
       raylib::KEY_SPACE,                                  //
       raylib::GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_UP //
   };
@@ -147,21 +159,29 @@ int main(void) {
   raylib::InitWindow(screenWidth, screenHeight, "tetr-afterhours");
   raylib::SetTargetFPS(200);
 
-  // sophie
+  SystemManager systems;
+
+  // sophie: the one host entity for all singletons. Installable plugins
+  // (afterhours 0e9da886, PluginContext) own their singleton components
+  // and EnforceSingleton checks; tetr only adds its own three here.
+  // Input runs at Stage::PreUpdate now, so held_actions() reads this
+  // frame's input instead of last update pass's.
   {
     auto &entity = EntityHelper::createEntity();
-    input::add_singleton_components(entity, get_mapping());
-    window_manager::add_singleton_components(
-        entity, window_manager::Resolution{screenWidth, screenHeight}, 200, {});
     entity.addComponent<NextPieceHolder>();
     entity.addComponent<Grid>();
     entity.addComponent<LineBurst>();
     entity.addComponent<ScreenShake>();
-    camera::add_singleton_components(entity);
-    entity.get<camera::HasCamera>().set_zoom(1.f);
     EntityHelper::registerSingleton<NextPieceHolder>(entity);
     EntityHelper::registerSingleton<Grid>(entity);
     EntityHelper::registerSingleton<ScreenShake>(entity);
+    PluginContext(systems, entity)
+        .use(InputPlugin::from_enum<InputAction>(get_mapping()))
+        .use(WindowManagerPlugin{
+            .target_fps = 200,
+            .resolution =
+                window_manager::Resolution{screenWidth, screenHeight}})
+        .use(CameraPlugin{.zoom = 1.f});
   }
 
   for (int i = 0; i < map_w; i += 4) {
@@ -173,17 +193,9 @@ int main(void) {
   }
   EntityHelper::merge_entity_arrays();
 
-  SystemManager systems;
-
-  // debug systems
-  {
-    enforce_singletons(systems);
-    input::enforce_singletons(systems);
-    window_manager::enforce_singletons(systems);
-  }
-
-  // external plugins
-  { input::register_update_systems(systems); }
+  // debug systems (plugin singletons already enforce themselves via
+  // PluginContext::ensure_singleton)
+  { enforce_singletons(systems); }
 
   // updates
   {
